@@ -1,0 +1,58 @@
+name: Daily highlights
+on:
+  schedule:
+    - cron: "30 2,12 * * *"   # about 8 am and 6 pm India time
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch headlines
+        run: |
+          python3 - <<'PY'
+          import json, re, urllib.request, datetime as dt, xml.etree.ElementTree as ET
+          from email.utils import parsedate_to_datetime
+          FEEDS = {
+            "PIB": "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3",
+            "RBI": "https://www.rbi.org.in/pressreleases_rss.xml",
+            "SEBI": "https://www.sebi.gov.in/sebirss.xml",
+          }
+          KEY = re.compile(r"\b(tax|taxes|GST|CBDT|CBIC|TDS|finance|fiscal|MSME|EPFO|insolvency)\b", re.I)
+          def date(s):
+              try: return parsedate_to_datetime(s).date().isoformat()
+              except Exception: pass
+              try: return dt.datetime.strptime(re.search(r"\d{1,2} \w{3},? \d{4}", s)[0].replace(",", ""), "%d %b %Y").date().isoformat()
+              except Exception: return ""
+          try: old = json.load(open("news.json"))["items"]
+          except Exception: old = []
+          items, ok = [], 0
+          for name, url in FEEDS.items():
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  root = ET.fromstring(urllib.request.urlopen(req, timeout=40).read().strip())
+                  found = []
+                  for i in root.iter("item"):
+                      t = " ".join((i.findtext("title") or "").split())
+                      l = (i.findtext("link") or "").strip()
+                      if t and l and (name != "PIB" or KEY.search(t)):
+                          found.append({"source": name, "title": t, "link": l, "date": date(i.findtext("pubDate") or "")})
+                  if not found: raise ValueError("no matching items")
+                  items += found[:3]; ok += 1
+                  print(name, "OK")
+              except Exception as e:
+                  print("::warning::", name, e)
+                  items += [o for o in old if o["source"] == name]
+          if not ok: raise SystemExit("No source could be read")
+          now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+          json.dump({"updated": now, "items": items}, open("news.json", "w"), indent=1)
+          PY
+      - name: Save
+        run: |
+          git config user.name "news-bot"
+          git config user.email "news-bot@users.noreply.github.com"
+          git add news.json
+          git commit -m "Update highlights" || exit 0
+          git push
