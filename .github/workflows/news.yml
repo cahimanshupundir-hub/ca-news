@@ -15,13 +15,26 @@ jobs:
           python3 - <<'PY'
           import json, re, urllib.request, datetime as dt, xml.etree.ElementTree as ET
           from email.utils import parsedate_to_datetime
+          IT = "https://wm.incometaxindia.gov.in/{}-rss-feed/-/asset_publisher/bxhj/rss"
           FEEDS = {
-            "PIB": "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3",
-            "RBI": "https://www.rbi.org.in/pressreleases_rss.xml",
-            "SEBI": "https://www.sebi.gov.in/sebirss.xml",
+            "Income Tax Dept": [IT.format("press-release"), IT.format("circular"), IT.format("notification")],
+            "GST Portal": ["https://kskarthik.github.io/gstfeed/feed.xml"],
+            "CAclubindia": ["http://feeds.feedburner.com/CaclubindiacomArticles"],
+            "TaxGuru": ["https://taxguru.in/feed/"],
+            "TaxGuru GST": ["https://taxguru.in/category/goods-and-service-tax/feed/"],
           }
-          KEY = re.compile(r"\b(tax|taxes|GST|CBDT|CBIC|TDS|finance|fiscal|MSME|EPFO|insolvency)\b", re.I)
+          KEY = re.compile(r"\b(tax|GST|GSTR|CBDT|CBIC|TDS|TCS|ITR|ITC|audit|ROC|MCA)", re.I)
+          A = "{http://www.w3.org/2005/Atom}"
+          def read(url):
+              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+              root = ET.fromstring(urllib.request.urlopen(req, timeout=40).read().strip())
+              for i in root.iter("item"):
+                  yield i.findtext("title"), i.findtext("link"), i.findtext("pubDate")
+              for i in root.iter(A + "entry"):
+                  k = i.find(A + "link")
+                  yield i.findtext(A + "title"), None if k is None else k.get("href"), i.findtext(A + "updated")
           def date(s):
+              if re.match(r"\d{4}-\d\d-\d\d", s): return s[:10]
               try: return parsedate_to_datetime(s).date().isoformat()
               except Exception: pass
               try: return dt.datetime.strptime(re.search(r"\d{1,2} \w{3},? \d{4}", s)[0].replace(",", ""), "%d %b %Y").date().isoformat()
@@ -29,22 +42,30 @@ jobs:
           try: old = json.load(open("news.json"))["items"]
           except Exception: old = []
           items, ok = [], 0
-          for name, url in FEEDS.items():
-              try:
-                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                  root = ET.fromstring(urllib.request.urlopen(req, timeout=40).read().strip())
-                  found = []
-                  for i in root.iter("item"):
-                      t = " ".join((i.findtext("title") or "").split())
-                      l = (i.findtext("link") or "").strip()
-                      if t and l and (name != "PIB" or KEY.search(t)):
-                          found.append({"source": name, "title": t, "link": l, "date": date(i.findtext("pubDate") or "")})
-                  if not found: raise ValueError("no matching items")
-                  items += found[:3]; ok += 1
-                  print(name, "OK")
-              except Exception as e:
-                  print("::warning::", name, e)
-                  items += [o for o in old if o["source"] == name]
+          official_cutoff = (dt.date.today() - dt.timedelta(days=90)).isoformat()
+          cutoff = (dt.date.today() - dt.timedelta(days=45)).isoformat()
+          for name, urls in FEEDS.items():
+              found, read_ok = [], False
+              for url in urls:
+                  try:
+                      for title, link, when in read(url):
+                          t = " ".join((title or "").split())
+                          l = (link or "").strip()
+                          d = date(when or "")
+                          official = name in ("Income Tax Dept", "GST Portal")
+                          oldest = official_cutoff if official else cutoff
+                          if t and l and (not d or d >= oldest) and (official or KEY.search(t)):
+                              found.append({"source": name, "title": t, "link": l, "date": d})
+                      read_ok = True
+                  except Exception as e:
+                      print("::warning::", name, url, e)
+              found.sort(key=lambda x: x["date"], reverse=True)
+              print("::notice::", name, len(found), "recent items")
+              ok += read_ok
+              picked = found if read_ok else [o for o in old if o["source"] == name]
+              seen = {i["link"] for i in items}
+              items += [i for i in picked if i["link"] not in seen][:3]
+          items.sort(key=lambda x: x["date"], reverse=True)
           if not ok: raise SystemExit("No source could be read")
           now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
           json.dump({"updated": now, "items": items}, open("news.json", "w"), indent=1)
